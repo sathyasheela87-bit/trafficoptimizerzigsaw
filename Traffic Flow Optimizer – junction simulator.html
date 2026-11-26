@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Traffic Flow Optimizer – junction simulator</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2430;--mute:#5d6675;--line:#cfd5de;--blue:#0b5aa8;--red:#c0392b;--ok:#1f7a4d;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14181f;--card:#1d232d;--ink:#e8ecf2;--mute:#a3adbc;--line:#3a4352;--blue:#6aa9ee;--red:#f08072;--ok:#5fd09a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#14181f;--card:#1d232d;--ink:#e8ecf2;--mute:#a3adbc;--line:#3a4352;--blue:#6aa9ee;--red:#f08072;--ok:#5fd09a;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+main{max-width:860px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:1.5rem;margin:0 0 4px}
+h2{font-size:1.1rem;margin:0 0 10px}
+p.sub{margin:0 0 18px;color:var(--mute)}
+section{background:var(--card);border:1.5px dashed var(--line);border-radius:6px;padding:16px;margin-bottom:16px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:420px}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:center}
+th{font-weight:600;background:var(--bg)}
+td:first-child,th:first-child{text-align:left}
+input[type=number]{width:100%;min-width:64px;padding:6px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink);font:inherit;text-align:center}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:14px}
+label{display:block;font-size:.88rem;color:var(--mute)}
+label input{margin-top:4px}
+button{margin-top:16px;padding:10px 18px;border:1.5px solid var(--blue);background:var(--blue);color:#fff;border-radius:4px;font:inherit;font-weight:600;cursor:pointer}
+button.alt{background:transparent;color:var(--blue);margin-left:8px}
+button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.msg{margin-top:10px;color:var(--red);min-height:1.4em}
+.fixed{color:var(--red);font-weight:600}.smart{color:var(--blue);font-weight:600}
+.bar{height:12px;border-radius:2px;margin:3px 0}
+.row{margin:10px 0}.row b{display:block;font-size:.92rem}
+.note{font-size:.88rem;color:var(--mute);margin-top:10px}
+.ok{color:var(--ok);font-weight:600}
+@media (max-width:480px){main{padding:14px 10px 32px}}
+</style>
+</head>
+<body>
+<main>
+<h1>Traffic Flow Optimizer – junction simulator</h1>
+<p class="sub">Simple wireframe of our model. Enter the traffic and signal settings, then compare a fixed timer with our smart signal. All traffic values are simulated examples, not real counts.</p>
+
+<section>
+<h2>Step 1 – Vehicles arriving per 15 minutes (simulated)</h2>
+<div class="scroll"><table id="demand">
+<thead><tr><th>Road</th><th>0–15 min</th><th>15–30 min</th><th>30–45 min</th><th>45–60 min</th></tr></thead>
+<tbody></tbody></table></div>
+<div class="grid">
+<label>Cycle length (s)<input type="number" id="cycle" value="140" min="40" step="1"></label>
+<label>Yellow per road (s)<input type="number" id="yellow" value="3" min="0" step="1"></label>
+<label>All-red per road (s)<input type="number" id="allred" value="2" min="0" step="1"></label>
+<label>Smart minimum green (s)<input type="number" id="ming" value="15" min="1" step="1"></label>
+<label>Vehicles leaving per second of green<input type="number" id="rate" value="1.2" min="0.1" step="0.1"></label>
+<label>Starting queue on each road (vehicles)<input type="number" id="q0" value="10" min="0" step="1"></label>
+</div>
+<button id="run">Run both simulations</button><button class="alt" id="reset">Reset to team example</button>
+<div class="msg" id="msg" role="alert"></div>
+</section>
+
+<section id="results" hidden>
+<h2>Step 2 – Results for one simulated hour</h2>
+<div class="scroll"><table>
+<thead><tr><th>Measure</th><th class="fixed">Fixed timer</th><th class="smart">Smart signal</th><th>Difference</th></tr></thead>
+<tbody id="res"></tbody></table></div>
+<div id="bars"></div>
+<h2 style="margin-top:18px">Green time per road (seconds per cycle)</h2>
+<div class="scroll"><table>
+<thead><tr><th>Road</th><th class="fixed">Fixed timer</th><th class="smart">Smart signal (average)</th></tr></thead>
+<tbody id="green"></tbody></table></div>
+<p class="note" id="cyc"></p>
+<p class="note">How it works: every second, arriving vehicles join each road’s queue. A road with a green light lets vehicles leave at the set rate. The smart signal counts the queues at the start of each cycle, gives every road the minimum green, and shares the rest by queue size. Both signals get the same vehicles, the same cycle, and the same yellow and all-red times. Not modelled: pedestrians, turning vehicles, accidents, emergency vehicles and real driver behaviour.</p>
+</section>
+</main>
+<script>
+const ROADS=['North','East','South','West'];
+const SAMPLE=[[240,270,300,270],[150,170,190,210],[210,240,270,240],[120,130,140,150]];
+// SIM-START
+function simulate(cfg,smart){
+  const lost=cfg.yellow+cfg.allred, G=cfg.cycle-4*lost, T=3600;
+  let q=[cfg.q0,cfg.q0,cfg.q0,cfg.q0], cleared=0, qsum=0, maxq=0, entered=4*cfg.q0, gsum=[0,0,0,0], cycles=0, st=[0,0,0,0], g=[0,0,0,0];
+  for(let t=0;t<T;t++){
+    if(t%cfg.cycle===0){
+      if(smart){
+        const tot=q[0]+q[1]+q[2]+q[3], pool=G-4*cfg.ming;
+        for(let i=0;i<3;i++) g[i]=cfg.ming+Math.floor(pool*(tot>0?q[i]/tot:0.25));
+        g[3]=G-g[0]-g[1]-g[2];
+      } else g=[G/4,G/4,G/4,G/4];
+      let s=0; for(let i=0;i<4;i++){st[i]=s; s+=g[i]+lost;}
+      for(let i=0;i<4;i++) gsum[i]+=g[i]; cycles++;
+    }
+    const o=t%cfg.cycle, b=Math.min(3,Math.floor(t/900));
+    for(let i=0;i<4;i++){
+      const a=cfg.dem[i][b]/900; entered+=a;
+      const green=(o>=st[i]&&o<st[i]+g[i]);
+      const out=green?Math.min(q[i]+a,cfg.rate):0;
+      q[i]+=a-out; cleared+=out; qsum+=q[i]; if(q[i]>maxq) maxq=q[i];
+    }
+  }
+  return {cleared,wait:qsum/entered,maxq,left:q[0]+q[1]+q[2]+q[3],entered,green:gsum.map(x=>x/cycles)};
+}
+// SIM-END
+const $=id=>document.getElementById(id);
+function buildTable(){
+  const tb=$('demand').querySelector('tbody'); tb.innerHTML='';
+  ROADS.forEach((r,i)=>{const tr=document.createElement('tr');
+    tr.innerHTML='<td>'+r+'</td>'+SAMPLE[i].map((v,j)=>'<td><input type="number" min="0" step="1" aria-label="'+r+' block '+(j+1)+'" data-i="'+i+'" data-j="'+j+'" value="'+v+'"></td>').join('');
+    tb.appendChild(tr);});
+}
+function readCfg(){
+  const dem=[[],[],[],[]]; document.querySelectorAll('#demand input').forEach(el=>{dem[+el.dataset.i][+el.dataset.j]=Math.max(0,parseFloat(el.value)||0);});
+  const n=id=>parseFloat($(id).value);
+  return {dem,cycle:n('cycle'),yellow:n('yellow'),allred:n('allred'),ming:n('ming'),rate:n('rate'),q0:Math.max(0,n('q0')||0)};
+}
+function f0(x){return Math.round(x).toLocaleString('en-US');}
+function f1(x){return x.toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1});}
+function sign(x,fmt){return (x>0?'+':x<0?'−':'')+fmt(Math.abs(x));}
+function run(){
+  const c=readCfg(), lost=c.yellow+c.allred, G=c.cycle-4*lost;
+  const bad=[c.cycle,c.yellow,c.allred,c.ming,c.rate].some(v=>!(v>=0))||c.rate<=0;
+  if(bad||G<=0||4*c.ming>G){
+    $('msg').textContent=(bad?'Please fill in every setting with a valid number.':G<=0?'The cycle is too short: yellow and all-red use up all of it. Make the cycle longer.':'Minimum green × 4 must be at most '+G+' s (the green time in one cycle). Lower the minimum green.');
+    $('results').hidden=true; return;
+  }
+  $('msg').textContent='';
+  const F=simulate(c,false), S=simulate(c,true);
+  const rows=[['Vehicles cleared in 1 hour',f0(F.cleared),f0(S.cleared),sign(S.cleared-F.cleared,f0)],
+    ['Average waiting time (s)',f1(F.wait),f1(S.wait),sign(S.wait-F.wait,f1)],
+    ['Longest queue on one road (vehicles)',f0(F.maxq),f0(S.maxq),sign(S.maxq-F.maxq,f0)],
+    ['Vehicles still waiting at the end',f0(F.left),f0(S.left),sign(S.left-F.left,f0)]];
+  $('res').innerHTML=rows.map(r=>'<tr><td>'+r.join('</td><td>')+'</td></tr>').join('')+
+    '<tr><td>Balance check (entered − cleared − waiting)</td><td class="ok">'+f0(F.entered-F.cleared-F.left)+'</td><td class="ok">'+f0(S.entered-S.cleared-S.left)+'</td><td>should be 0</td></tr>';
+  const mk=(label,a,b,unit)=>{const m=Math.max(a,b)||1;return '<div class="row"><b>'+label+'</b><div class="bar" style="width:'+(a/m*100)+'%;background:var(--red)"></div><small>Fixed '+unit(a)+'</small><div class="bar" style="width:'+(b/m*100)+'%;background:var(--blue)"></div><small>Smart '+unit(b)+'</small></div>';};
+  $('bars').innerHTML=mk('Vehicles cleared',F.cleared,S.cleared,f0)+mk('Average waiting time (s)',F.wait,S.wait,f1)+mk('Longest queue (vehicles)',F.maxq,S.maxq,f0);
+  $('green').innerHTML=ROADS.map((r,i)=>'<tr><td>'+r+'</td><td>'+f1(G/4)+'</td><td>'+f1(S.green[i])+'</td></tr>').join('')+
+    '<tr><td>Total</td><td>'+f1(G)+'</td><td>'+f1(S.green.reduce((a,b)=>a+b,0))+'</td></tr>';
+  $('cyc').textContent='Cycle '+c.cycle+' s = '+G+' s green + 4 × ('+c.yellow+' s yellow + '+c.allred+' s all-red) = '+G+' + '+4*lost+'. The cycle length is fixed in both systems; only the split of green time changes. Smart maximum green = '+(c.ming+G-4*c.ming)+' s.';
+  $('results').hidden=false;
+}
+buildTable();
+$('run').addEventListener('click',run);
+$('reset').addEventListener('click',()=>{buildTable();$('cycle').value=140;$('yellow').value=3;$('allred').value=2;$('ming').value=15;$('rate').value=1.2;$('q0').value=10;run();});
+run();
+</script>
+</body>
+</html>
